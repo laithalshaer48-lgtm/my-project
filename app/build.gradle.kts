@@ -23,16 +23,16 @@ android {
         applicationId = "com.safeopen.viewer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         val storePath = signingValue("storeFile", "SAFEOPEN_KEYSTORE")
-        if (storePath != null && file(storePath).exists()) {
+        if (storePath != null && rootProject.file(storePath).exists()) {
             create("release") {
-                storeFile = file(storePath)
+                storeFile = rootProject.file(storePath)
                 storePassword = signingValue("storePassword", "SAFEOPEN_KEYSTORE_PASSWORD")
                 keyAlias = signingValue("keyAlias", "SAFEOPEN_KEY_ALIAS")
                 keyPassword = signingValue("keyPassword", "SAFEOPEN_KEY_PASSWORD")
@@ -77,4 +77,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("net.sf.kxml:kxml2:2.3.0")
+    testImplementation("org.json:json:20240303")
 }
