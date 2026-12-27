@@ -95,6 +95,11 @@ class ViewerActivity : BaseActivity() {
     private var video: VideoView? = null
     private var modelView: ModelView? = null
 
+    // After the original is replaced, show the new version (re-copied and re-scanned).
+    private val editor = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == RESULT_OK && sourceUri != null) { local?.delete(); recreate() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_viewer)
@@ -455,6 +460,20 @@ class ViewerActivity : BaseActivity() {
         } else null
     } catch (e: Exception) { null }
 
+    private fun openEditor() {
+        val f = local ?: return
+        val r = report ?: return
+        lifecycleScope.launch {
+            try {
+                // The editor gets its own private copy; this screen keeps showing the original.
+                val copy = withContext(Dispatchers.IO) { FileAccess.newTempFile(this@ViewerActivity).also { f.copyTo(it, overwrite = true) } }
+                editor.launch(EditorActivity.intent(this@ViewerActivity, copy, sourceUri, name, r.kind))
+            } catch (e: Exception) {
+                toast(R.string.edit_failed)
+            }
+        }
+    }
+
     private fun openWithOtherApp() {
         val uri = sourceUri ?: return
         AlertDialog.Builder(this)
@@ -648,6 +667,9 @@ class ViewerActivity : BaseActivity() {
         menu.add(0, 1, 0, R.string.security_report).setIcon(R.drawable.ic_shield)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
         menu.add(0, 2, 1, R.string.view_raw)
+        if (r.verdict != Verdict.DANGEROUS && EditorActivity.canEdit(r.kind)) {
+            menu.add(0, 4, 0, R.string.edit).setIcon(R.drawable.ic_edit).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        }
         if (sourceUri != null && r.verdict != Verdict.DANGEROUS) menu.add(0, 3, 2, R.string.open_with)
         return true
     }
@@ -658,6 +680,7 @@ class ViewerActivity : BaseActivity() {
             1 -> { report?.let { showReport(it) }; return true }
             2 -> { tabs.isVisible = false; renderRaw(); return true }
             3 -> { openWithOtherApp(); return true }
+            4 -> { openEditor(); return true }
         }
         return super.onOptionsItemSelected(item)
     }

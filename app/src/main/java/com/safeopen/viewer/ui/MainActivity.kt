@@ -34,7 +34,12 @@ class MainActivity : BaseActivity() {
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                // Ask for write too (needed to save edits back); fall back to read-only.
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
                 Prefs.addFolder(this, uri.toString())
             } catch (_: SecurityException) {}
             refreshFolders()
@@ -84,6 +89,7 @@ class MainActivity : BaseActivity() {
         AlertDialog.Builder(this)
             .setMessage(getString(R.string.remove_folder_q, label))
             .setPositiveButton(R.string.remove) { _, _ ->
+                try { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {}
                 try { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
                 Prefs.removeFolder(this, uri.toString())
                 refreshFolders()
