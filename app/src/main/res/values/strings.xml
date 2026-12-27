@@ -139,4 +139,13 @@
     <string name="f_commands">في أوامر نظام مشبوهة (PowerShell، تنزيل وتشغيل، Reverse Shell…).</string>
     <string name="f_partial">جزء من الملف بس انفحص (الملف كبير أو مشفّر).</string>
     <string name="f_empty">الملف فاضي.</string>
+    <string name="kind_3d">مجسّم ثلاثي الأبعاد</string>
+    <string name="model_info">%1$s مثلث · لفّ بإصبع، حرّك بإصبعين، قرّب بالقرص، دبل كليك للرجوع</string>
+    <string name="model_notes_external">بعض أجزاء المجسّم (صور أو بيانات) موجودة بملفات منفصلة أو على الإنترنت، وما بنفتحها للحماية.</string>
+    <string name="model_notes_anim">الحركات (الأنيميشن) ما بتشتغل، بنعرض الوضعية الأساسية.</string>
+    <string name="err_model_compressed">هاد المجسّم مضغوط بطريقة (Draco/Meshopt) ما بندعمها لسا، فبنعرض محتواه الخام.</string>
+    <string name="err_model">ما قدرنا نرسم المجسّم، فبنعرض محتواه الخام.</string>
+    <string name="unpacking">عم نفك الضغط…</string>
+    <string name="unknown_title">نوع ملف ما إله عارض خاص</string>
+    <string name="unknown_choices">الفحص خلص. تقدر تشوف محتوى الملف الخام هون بأمان، أو تفتحه ببرنامج ثاني على جهازك.</string>
 </resources>

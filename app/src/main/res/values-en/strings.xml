@@ -134,4 +134,13 @@
     <string name="f_commands">Suspicious system commands (PowerShell, download-and-run, reverse shell…).</string>
     <string name="f_partial">Only part of the file was scanned (large or encrypted).</string>
     <string name="f_empty">The file is empty.</string>
+    <string name="kind_3d">3D model</string>
+    <string name="model_info">%1$s triangles · drag to rotate, two fingers to move, pinch to zoom, double-tap to reset</string>
+    <string name="model_notes_external">Some parts of this model (textures or data) are in separate files or online and are not loaded, for safety.</string>
+    <string name="model_notes_anim">Animations are not played; the rest pose is shown.</string>
+    <string name="err_model_compressed">This model uses Draco/Meshopt compression, which is not supported yet. Showing raw contents.</string>
+    <string name="err_model">The model could not be drawn. Showing raw contents.</string>
+    <string name="unpacking">Unpacking…</string>
+    <string name="unknown_title">No dedicated viewer for this file type</string>
+    <string name="unknown_choices">The scan is finished. You can safely view the raw contents here, or open the file with another app on your phone.</string>
 </resources>

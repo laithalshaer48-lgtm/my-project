@@ -174,7 +174,8 @@ object ReportText {
         FileKind.HTML -> "HTML"
         FileKind.CSV -> "CSV"
         FileKind.TEXT -> ctx.getString(R.string.kind_text)
-        FileKind.ZIP, FileKind.RAR, FileKind.SEVEN_Z, FileKind.GZIP -> ctx.getString(R.string.kind_archive)
+        FileKind.ZIP, FileKind.RAR, FileKind.SEVEN_Z, FileKind.GZIP, FileKind.TAR -> ctx.getString(R.string.kind_archive)
+        FileKind.MODEL_3D -> ctx.getString(R.string.kind_3d)
         FileKind.APK -> ctx.getString(R.string.kind_apk)
         FileKind.JAR -> "Java"
         FileKind.EXE_WINDOWS, FileKind.EXE_LINUX, FileKind.EXE_MAC, FileKind.DEX -> ctx.getString(R.string.kind_program)

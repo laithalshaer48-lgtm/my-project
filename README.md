@@ -24,8 +24,9 @@ Download `SafeOpen.apk` from **Releases** (or the latest **Actions** run → *Ar
 | مستندات | PDF, EPUB, HTML, TXT, JSON, XML, Markdown, أي ملف نصي |
 | صور | JPG, PNG, GIF, WEBP, HEIC, AVIF, BMP, SVG |
 | فيديو وصوت | MP4, MKV, WEBM, 3GP, MP3, M4A, WAV, OGG, FLAC, AAC |
-| مضغوطة | ZIP, APK, JAR (تتصفح الملفات اللي جواها وتفتحها، وكل وحدة بتنفحص) |
-| أي شي ثاني | عرض خام كنص أو Hex |
+| مجسّمات 3D | GLB, glTF, STL, OBJ (لفّ وتقريب باللمس، بعارض OpenGL داخلي بدون إنترنت وبدون تشغيل أي كود من الملف) |
+| مضغوطة | ZIP, TAR, GZ/TGZ, APK, JAR (تتصفح الملفات اللي جواها وتفتحها، وكل وحدة بتنفحص) |
+| أي شي ثاني | عرض خام كنص أو Hex بأمان، أو "افتح ببرنامج ثاني" |
 
 \* صيغ أوفيس القديمة (97–2003) بنعرض النص اللي فيها.
 

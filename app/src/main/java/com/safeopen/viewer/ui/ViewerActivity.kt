@@ -39,6 +39,9 @@ import com.safeopen.viewer.render.OdfRenderer
 import com.safeopen.viewer.render.PptxRenderer
 import com.safeopen.viewer.render.TextRenderer
 import com.safeopen.viewer.render.XlsxRenderer
+import com.safeopen.viewer.model.ModelException
+import com.safeopen.viewer.model.ModelLoader
+import com.safeopen.viewer.security.TarInspector
 import com.safeopen.viewer.security.FileKind
 import com.safeopen.viewer.security.ScanReport
 import com.safeopen.viewer.security.Scanner
@@ -51,6 +54,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipFile
 
 /**
@@ -88,6 +93,7 @@ class ViewerActivity : BaseActivity() {
     private var pdf: PdfDocument? = null
     private var pdfAdapter: PdfPageAdapter? = null
     private var video: VideoView? = null
+    private var modelView: ModelView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -246,6 +252,7 @@ class ViewerActivity : BaseActivity() {
     // ------------------------------------------------------------------------------- render ----
 
     private fun setContent(v: View) {
+        if (modelView != null && v !== modelView?.parent) modelView = null
         content.removeAllViews()
         content.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
@@ -326,12 +333,139 @@ class ViewerActivity : BaseActivity() {
             FileKind.IMAGE -> renderImage(f)
             FileKind.VIDEO, FileKind.AUDIO -> renderMedia(f, kind)
             FileKind.ZIP, FileKind.APK, FileKind.JAR -> renderArchive(f)
+            FileKind.TAR -> renderTar(f)
+            FileKind.GZIP -> unpackGzip(f)
+            FileKind.MODEL_3D -> renderModel(f)
             FileKind.EMPTY -> showMessage(getString(R.string.empty_file))
-            else -> {
-                val notice = getString(R.string.unknown_notice)
-                showHtml { TextRenderer.hex(f, notice) }
+            else -> showUnknown(f)
+        }
+    }
+
+    /** No dedicated viewer: offer the safe raw view, or another installed app. */
+    private fun showUnknown(f: File) {
+        progress.isVisible = false
+        val pad = dp(24)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad); gravity = Gravity.CENTER_HORIZONTAL }
+        col.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_file); alpha = 0.8f
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+        })
+        col.addView(TextView(this).apply {
+            setText(R.string.unknown_title); textSize = 20f; gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(6))
+        })
+        col.addView(TextView(this).apply { setText(R.string.unknown_choices); textSize = 15f; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(16)) })
+        col.addView(MaterialButton(this).apply {
+            setText(R.string.view_raw)
+            setOnClickListener { renderRaw() }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        if (sourceUri != null && report?.verdict != Verdict.DANGEROUS) {
+            col.addView(MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                setText(R.string.open_with)
+                setOnClickListener { openWithOtherApp() }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        setContent(ScrollView(this).apply { isFillViewport = true; addView(col) })
+    }
+
+    private fun renderModel(f: File) {
+        showLoading()
+        val ext = Scanner.extensionOf(name)
+        lifecycleScope.launch {
+            try {
+                val model = withContext(Dispatchers.Default) { ModelLoader.load(f, ext) }
+                val frame = FrameLayout(this@ViewerActivity)
+                val mv = ModelView(this@ViewerActivity, model)
+                modelView = mv
+                frame.addView(mv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                val notes = buildList {
+                    add(getString(R.string.model_info, java.text.NumberFormat.getIntegerInstance().format(model.triangleCount)))
+                    if ("external" in model.notes) add(getString(R.string.model_notes_external))
+                    if ("animations" in model.notes || "skins" in model.notes) add(getString(R.string.model_notes_anim))
+                }
+                frame.addView(TextView(this@ViewerActivity).apply {
+                    text = notes.joinToString("\n"); textSize = 12f; setTextColor(0xCCFFFFFF.toInt())
+                    setBackgroundColor(0x66000000); setPadding(dp(12), dp(8), dp(12), dp(8))
+                }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+                setContent(frame)
+            } catch (e: ModelException) {
+                renderFallback(getString(if (e.message?.startsWith("compressed") == true) R.string.err_model_compressed else R.string.err_model))
+            } catch (e: Throwable) {   // includes OutOfMemoryError / StackOverflowError from hostile files
+                renderFallback(getString(R.string.err_model))
             }
         }
+    }
+
+    private fun renderTar(f: File) {
+        showLoading()
+        lifecycleScope.launch {
+            try {
+                val listing = withContext(Dispatchers.IO) { TarInspector.list(f, 20_000) }
+                val entries = listing.entries.filter { it.isFile }
+                val rv = RecyclerView(this@ViewerActivity)
+                rv.layoutManager = LinearLayoutManager(this@ViewerActivity)
+                rv.adapter = EntryAdapter(entries.map { e ->
+                    EntryAdapter.Row(e.name, FileAccess.humanSize(e.size), R.drawable.ic_file) {
+                        if (report?.verdict == Verdict.DANGEROUS) return@Row
+                        if (ZipInspector.isTraversal(e.name) || e.size > FileAccess.MAX_OPEN_BYTES) { toast(R.string.err_rejected); return@Row }
+                        extractAndOpen(e.name.substringAfterLast('/')) {
+                            java.io.RandomAccessFile(f, "r").let { raf ->
+                                raf.seek(e.dataOffset)
+                                object : InputStream() {
+                                    var left = e.size
+                                    override fun read(): Int = if (left <= 0) -1 else raf.read().also { if (it >= 0) left-- }
+                                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                        if (left <= 0) return -1
+                                        val r = raf.read(b, off, minOf(len.toLong(), left).toInt())
+                                        if (r > 0) left -= r
+                                        return r
+                                    }
+                                    override fun close() = raf.close()
+                                }
+                            }
+                        }
+                    }
+                })
+                setContent(rv)
+                supportActionBar?.subtitle = getString(R.string.files_count, entries.size)
+            } catch (e: Exception) {
+                renderFallback(getString(R.string.err_render))
+            }
+        }
+    }
+
+    /** A .gz holds a single file: unpack it (size-capped) and open it, which scans it again. */
+    private fun unpackGzip(f: File) {
+        showLoading()
+        progressText.setText(R.string.unpacking)
+        val lower = name.lowercase(java.util.Locale.ROOT)
+        val inner = when {
+            lower.endsWith(".tgz") -> name.dropLast(4) + ".tar"
+            lower.endsWith(".gz") -> name.dropLast(3)
+            else -> gzipStoredName(f) ?: (name + ".out")
+        }.ifBlank { "file" }
+        extractAndOpen(inner, replace = true) { GZIPInputStream(f.inputStream().buffered(), 64 * 1024) }
+    }
+
+    private fun gzipStoredName(f: File): String? = try {
+        val h = Bytes.readHead(f, 1024)
+        if (h.size > 10 && (h[3].toInt() and 0x08) != 0 && (h[3].toInt() and 0x04) == 0) {
+            var end = 10
+            while (end < h.size && h[end] != 0.toByte()) end++
+            FileAccess.sanitizeName(String(h, 10, end - 10, Charsets.ISO_8859_1)).takeIf { it.isNotBlank() }
+        } else null
+    } catch (e: Exception) { null }
+
+    private fun openWithOtherApp() {
+        val uri = sourceUri ?: return
+        AlertDialog.Builder(this)
+            .setMessage(R.string.open_with_warning)
+            .setPositiveButton(R.string.continue_) { _, _ ->
+                val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "*/*")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try { startActivity(Intent.createChooser(i, getString(R.string.open_with))) } catch (e: ActivityNotFoundException) { toast(R.string.no_app) }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun renderPdf(f: File) {
@@ -454,7 +588,13 @@ class ViewerActivity : BaseActivity() {
                     }, R.drawable.ic_file) {
                         if (report?.verdict == Verdict.DANGEROUS) return@Row
                         if (e.encrypted) { toast(R.string.encrypted_entry); return@Row }
-                        extractAndOpen(f, e)
+                        extractAndOpen(e.name.substringAfterLast('/')) {
+                            val z = ZipFile(f)
+                            val entry = z.getEntry(e.name) ?: run { z.close(); throw IllegalStateException("entry") }
+                            object : java.io.FilterInputStream(z.getInputStream(entry)) {
+                                override fun close() { super.close(); z.close() }
+                            }
+                        }
                     }
                 })
                 setContent(rv)
@@ -465,34 +605,38 @@ class ViewerActivity : BaseActivity() {
         }
     }
 
-    private fun extractAndOpen(zipFile: File, e: ZipInspector.Entry) {
-        if (ZipInspector.isTraversal(e.name)) { toast(R.string.err_rejected); return }
-        if (e.size > FileAccess.MAX_OPEN_BYTES) { toast(R.string.err_rejected); return }
+    /**
+     * Copies one archive member to a private temp file (random name: names from the archive are
+     * never used as paths), capped in size, then opens it in a new screen, which scans it first.
+     */
+    private fun extractAndOpen(displayName: String, replace: Boolean = false, open: () -> InputStream) {
+        if (ZipInspector.isTraversal(displayName)) { toast(R.string.err_rejected); return }
         lifecycleScope.launch {
+            val target = FileAccess.newTempFile(this@ViewerActivity)
             try {
-                val out = withContext(Dispatchers.IO) {
-                    val target = FileAccess.newTempFile(this@ViewerActivity)  // random name: entry names are never used as paths
-                    ZipFile(zipFile).use { z ->
-                        val entry = z.getEntry(e.name) ?: throw IllegalStateException("entry")
-                        z.getInputStream(entry).use { input ->
-                            target.outputStream().use { o ->
-                                val buf = ByteArray(128 * 1024)
-                                var total = 0L
-                                while (true) {
-                                    val r = input.read(buf)
-                                    if (r <= 0) break
-                                    total += r
-                                    if (total > FileAccess.MAX_OPEN_BYTES) throw FileAccess.TooLarge(total)
-                                    o.write(buf, 0, r)
-                                }
+                withContext(Dispatchers.IO) {
+                    open().use { input ->
+                        target.outputStream().use { o ->
+                            val buf = ByteArray(128 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r < 0) break
+                                total += r
+                                if (total > FileAccess.MAX_OPEN_BYTES) throw FileAccess.TooLarge(total)
+                                o.write(buf, 0, r)
                             }
                         }
                     }
-                    target
                 }
-                openTemp(this@ViewerActivity, out, e.name.substringAfterLast('/'))
+                openTemp(this@ViewerActivity, target, FileAccess.sanitizeName(displayName))
+                if (replace) finish()
+            } catch (ex: FileAccess.TooLarge) {
+                target.delete()
+                if (replace) showMessage(getString(R.string.err_too_large, FileAccess.humanSize(ex.size))) else toast(R.string.err_rejected)
             } catch (ex: Exception) {
-                toast(R.string.err_render)
+                target.delete()
+                if (replace) renderFallback(getString(R.string.err_render)) else toast(R.string.err_render)
             }
         }
     }
@@ -513,19 +657,7 @@ class ViewerActivity : BaseActivity() {
             android.R.id.home -> { finish(); return true }
             1 -> { report?.let { showReport(it) }; return true }
             2 -> { tabs.isVisible = false; renderRaw(); return true }
-            3 -> {
-                val uri = sourceUri ?: return true
-                AlertDialog.Builder(this)
-                    .setMessage(R.string.open_with_warning)
-                    .setPositiveButton(R.string.continue_) { _, _ ->
-                        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "*/*")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        try { startActivity(Intent.createChooser(i, getString(R.string.open_with))) } catch (e: ActivityNotFoundException) { toast(R.string.no_app) }
-                    }
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show()
-                return true
-            }
+            3 -> { openWithOtherApp(); return true }
         }
         return super.onOptionsItemSelected(item)
     }
@@ -533,6 +665,12 @@ class ViewerActivity : BaseActivity() {
     override fun onPause() {
         super.onPause()
         video?.pause()
+        modelView?.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        modelView?.onResume()
     }
 
     override fun onDestroy() {

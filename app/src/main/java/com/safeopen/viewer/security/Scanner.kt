@@ -85,6 +85,11 @@ object Scanner {
         put("rtf", setOf(FileKind.RTF))
         put("odt", setOf(FileKind.ODT)); put("ods", setOf(FileKind.ODS)); put("odp", setOf(FileKind.ODP))
         put("epub", setOf(FileKind.EPUB))
+        put("glb", setOf(FileKind.MODEL_3D))
+        put("gltf", setOf(FileKind.MODEL_3D, FileKind.TEXT))
+        put("stl", setOf(FileKind.MODEL_3D))
+        put("tar", setOf(FileKind.TAR))
+        for (e in listOf("gz", "tgz")) put(e, setOf(FileKind.GZIP))
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -146,8 +151,12 @@ object Scanner {
                     FileKind.DOC, FileKind.XLS, FileKind.PPT, FileKind.OLE_OTHER -> analyzeOle(file, findings)
                     FileKind.RTF -> analyzeRtf(file, findings)
                     FileKind.HTML, FileKind.SVG, FileKind.TEXT, FileKind.CSV -> analyzeText(file, kind, ext, findings)
-                    FileKind.RAR, FileKind.SEVEN_Z, FileKind.GZIP ->
+                    FileKind.RAR, FileKind.SEVEN_Z ->
                         findings += Finding(FindingCode.ARCHIVE_UNSCANNABLE, Severity.WARNING, kind.name)
+                    // A .gz holds one file: it is unpacked and that file gets its own full scan before it opens.
+                    FileKind.GZIP -> findings += Finding(FindingCode.ARCHIVE_UNSCANNABLE, Severity.INFO, kind.name)
+                    FileKind.TAR -> analyzeTar(file, findings)
+                    FileKind.MODEL_3D -> analyzeModel(file, ext, findings)
                     else -> Unit
                 }
             } catch (oom: OutOfMemoryError) {
@@ -215,6 +224,8 @@ object Scanner {
         if (at(0xFE, 0xED, 0xFA, 0xCE) || at(0xFE, 0xED, 0xFA, 0xCF) || at(0xCE, 0xFA, 0xED, 0xFE) || at(0xCF, 0xFA, 0xED, 0xFE)) return FileKind.EXE_MAC
         if (at(0xCA, 0xFE, 0xBA, 0xBE) && ext != "class") return FileKind.EXE_MAC
         if (str("dex\n")) return FileKind.DEX
+        if (str("glTF")) return FileKind.MODEL_3D
+        if (ext == "stl" && file != null && com.safeopen.viewer.model.StlLoader.isBinaryStl(file)) return FileKind.MODEL_3D
         if (Bytes.indexOf(head, Bytes.ascii("%PDF-"), 0, minOf(head.size, 1024)) >= 0) return FileKind.PDF
 
         if (str("PK\u0003\u0004") || str("PK\u0005\u0006") || str("PK\u0007\u0008")) {
@@ -260,6 +271,7 @@ object Scanner {
         if (str("Rar!\u001A\u0007")) return FileKind.RAR
         if (at(0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C)) return FileKind.SEVEN_Z
         if (at(0x1F, 0x8B)) return FileKind.GZIP
+        if (TarInspector.isTar(head)) return FileKind.TAR
 
         // Images
         if (at(0x89, 0x50, 0x4E, 0x47) || at(0xFF, 0xD8, 0xFF) || str("GIF87a") || str("GIF89a")) return FileKind.IMAGE
@@ -291,11 +303,81 @@ object Scanner {
                 ext in setOf("html", "htm", "xhtml", "shtml", "mht", "mhtml") ||
                     lowerHead.contains("<!doctype html") || lowerHead.contains("<html") -> FileKind.HTML
                 ext in setOf("csv", "tsv") -> FileKind.CSV
+                ext == "gltf" && lowerHead.contains("\"asset\"") -> FileKind.MODEL_3D
+                ext == "obj" && Regex("(?m)^\\s*v\\s").containsMatchIn(lowerHead) -> FileKind.MODEL_3D
+                ext == "stl" && lowerHead.trimStart().startsWith("solid") -> FileKind.MODEL_3D
                 else -> FileKind.TEXT
             }
         }
         return FileKind.UNKNOWN
     }
+
+    // ------------------------------------------------------------------------------ TAR / 3D ----
+
+    private fun analyzeTar(file: File, out: MutableSet<Finding>) {
+        val listing = TarInspector.list(file, MAX_ZIP_ENTRIES)
+        if (listing.truncated) out += Finding(FindingCode.ZIP_TOO_MANY_ENTRIES, Severity.WARNING, listing.entries.size.toString())
+        for (e in listing.entries) {
+            if (ZipInspector.isTraversal(e.name)) out += Finding(FindingCode.ZIP_PATH_TRAVERSAL, Severity.DANGER, e.name.take(120))
+            if (!e.isFile) continue
+            val entryExt = extensionOf(e.name.substringAfterLast('/'))
+            if (entryExt in EXECUTABLE_EXT || entryExt in WINDOWS_SCRIPT_EXT) {
+                out += Finding(FindingCode.NESTED_EXECUTABLE, Severity.DANGER, e.name.take(120))
+            } else if (entryExt == "apk" || entryExt == "dex") {
+                out += Finding(FindingCode.NESTED_EXECUTABLE, Severity.WARNING, e.name.take(120))
+            }
+        }
+    }
+
+    /**
+     * 3D models are data only, but they can point at other files or web addresses and can smuggle
+     * a program inside their binary buffers. Those are reported; nothing is ever fetched.
+     */
+    private fun analyzeModel(file: File, ext: String, out: MutableSet<Finding>) {
+        val head = Bytes.readHead(file, 20)
+        val json: String? = if (head.size >= 20 && String(head, 0, 4, Charsets.ISO_8859_1) == "glTF") {
+            val declared = le32(head, 8)
+            if (declared != file.length()) out += Finding(FindingCode.MALFORMED, Severity.WARNING, "length $declared ≠ ${file.length()}")
+            val jsonLen = le32(head, 12)
+            if (le32(head, 16) != 0x4E4F534AL || jsonLen > 64L * 1024 * 1024 || 20 + jsonLen > file.length()) {
+                out += Finding(FindingCode.MALFORMED, Severity.WARNING, "json chunk")
+                null
+            } else java.io.RandomAccessFile(file, "r").use { r ->
+                val b = ByteArray(jsonLen.toInt()); r.seek(20); r.readFully(b); String(b, Charsets.UTF_8)
+            }
+        } else if (ext == "gltf") {
+            String(Bytes.readHead(file, 64 * 1024 * 1024), Charsets.UTF_8)
+        } else null
+
+        if (json != null) {
+            var external = 0
+            var outside = 0
+            for (m in Regex("\"uri\"\\s*:\\s*\"([^\"]{0,4096})").findAll(json)) {
+                val u = m.groupValues[1].trim().lowercase(Locale.ROOT)
+                when {
+                    u.startsWith("data:") -> Unit
+                    u.startsWith("http:") || u.startsWith("https:") || u.startsWith("ftp:") || u.startsWith("//") -> external++
+                    u.contains(':') || ZipInspector.isTraversal(u) -> outside++
+                }
+            }
+            if (external > 0) out += Finding(FindingCode.EXTERNAL_LINKS, Severity.INFO, external.toString())
+            if (outside > 0) out += Finding(FindingCode.ZIP_PATH_TRAVERSAL, Severity.WARNING, "uri")
+            if (Bytes.contains(json.toByteArray(Charsets.UTF_8), "<script", true) || json.contains("javascript:", true)) {
+                out += Finding(FindingCode.SUSPICIOUS_COMMANDS, Severity.WARNING, "script")
+            }
+        }
+        // A Windows program hidden in a buffer or texture slot.
+        val sample = Bytes.readHead(file, 64 * 1024 * 1024)
+        if (Bytes.contains(sample, "This program cannot be run in DOS mode")) {
+            out += Finding(FindingCode.EMBEDDED_EXECUTABLE, Severity.DANGER, "PE")
+        }
+        if (ext == "obj" || (ext == "stl" && Bytes.looksLikeText(Bytes.readHead(file, 4096)))) {
+            analyzeText(file, FileKind.TEXT, ext, out)
+        }
+    }
+
+    private fun le32(b: ByteArray, o: Int): Long =
+        (b[o].toLong() and 0xFF) or ((b[o + 1].toLong() and 0xFF) shl 8) or ((b[o + 2].toLong() and 0xFF) shl 16) or ((b[o + 3].toLong() and 0xFF) shl 24)
 
     private fun readZipEntryText(file: File, name: String, max: Int): String? = try {
         ZipFile(file).use { z ->
